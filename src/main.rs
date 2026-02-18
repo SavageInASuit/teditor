@@ -18,6 +18,17 @@ struct Erow {
     chars: String,
 }
 
+impl TryFrom<&str> for Erow {
+    type Error = String;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        Ok(Erow {
+            size: value.len() as u16,
+            chars: value.to_string(),
+        })
+    }
+}
+
 struct EditorConfig {
     orig_termios: Termios,
     screen_rows: u16,
@@ -28,6 +39,16 @@ struct EditorConfig {
     rows: Vec<Erow>,
     row_offset: u16,
     col_offset: u16,
+    status_rows: Vec<Erow>,
+}
+
+impl EditorConfig {
+    fn log(&mut self, message: &str) {
+        self.status_rows.push(Erow::try_from(message).unwrap());
+        if self.status_rows.len() > 5 {
+            self.status_rows.remove(0);
+        }
+    }
 }
 
 #[repr(u32)]
@@ -134,7 +155,7 @@ fn is_cntrl(key: u32) -> bool {
 }
 
 fn die(e: &str, err: &Option<Box<dyn Error>>) {
-    // disable_raw_mode(&Termios::from_fd(0).unwrap());
+    disable_raw_mode(&Termios::from_fd(0).unwrap());
     clear_and_reset_cursor(None);
 
     if let Some(err) = err.as_ref() {
@@ -237,19 +258,23 @@ fn set_cursor_position(sb: Option<&mut ScreenBuffer>, row: u16, col: u16) {
 fn move_cursor(editor: &mut EditorConfig, key: EditorKey) {
     match key {
         EditorKey::Left => {
+            editor.log("left");
             if editor.cursor_x > 0 {
                 editor.cursor_x -= 1;
             }
         }
         EditorKey::Right => {
+            editor.log("right");
             editor.cursor_x += 1;
         }
         EditorKey::Up => {
+            editor.log("up");
             if editor.cursor_y > 0 {
                 editor.cursor_y -= 1;
             }
         }
         EditorKey::Down => {
+            editor.log("down");
             if editor.cursor_y < editor.num_rows {
                 editor.cursor_y += 1;
             }
@@ -291,7 +316,10 @@ fn clear_and_reset_cursor(sb: Option<&mut ScreenBuffer>) {
 fn editor_draw_rows(sb: &mut ScreenBuffer, editor: &EditorConfig) {
     for y in 0..editor.screen_rows {
         let file_row = y + editor.row_offset;
-        if file_row >= editor.num_rows {
+        if y >= editor.screen_rows - (editor.status_rows.len() as u16) {
+            let ind = (editor.status_rows.len() as u16) - (editor.screen_rows - y);
+            sb.append(&editor.status_rows[ind as usize].chars);
+        } else if file_row >= editor.num_rows {
             if editor.num_rows == 0 && y == editor.screen_rows / 3 {
                 // TODO: extract this into a function
                 let welcome = format!("Teditor -- version {}", VERSION);
@@ -328,11 +356,15 @@ fn editor_draw_rows(sb: &mut ScreenBuffer, editor: &EditorConfig) {
 }
 
 fn scroll_screen(editor: &mut EditorConfig) {
+    let content_rows = editor
+        .screen_rows
+        .saturating_sub(editor.status_rows.len() as u16);
+
     if editor.cursor_y < editor.row_offset {
         editor.row_offset = editor.cursor_y;
     }
-    if editor.cursor_y >= editor.row_offset + editor.screen_rows {
-        editor.row_offset = editor.cursor_y - editor.screen_rows + 1;
+    if editor.cursor_y >= editor.row_offset + content_rows {
+        editor.row_offset = editor.cursor_y - content_rows + 1;
     }
     if editor.cursor_x < editor.col_offset {
         editor.col_offset = editor.cursor_x;
@@ -372,8 +404,8 @@ fn read_input() -> u8 {
 
 fn read_key() -> u32 {
     let c = read_input();
+    // escape sequence
     if c == 27 {
-        // escape sequence
         let c1 = read_input();
         let c2 = read_input();
         if c1 == b'[' {
@@ -438,6 +470,7 @@ fn process_keypress(editor: &mut EditorConfig) {
 
 fn init_editor(orig_termios: Termios) -> EditorConfig {
     let (screen_cols, screen_rows) = get_window_size();
+    let test_status_text = "-".repeat(screen_cols as usize);
     EditorConfig {
         orig_termios,
         screen_rows,
@@ -448,6 +481,7 @@ fn init_editor(orig_termios: Termios) -> EditorConfig {
         rows: Vec::new(),
         row_offset: 0,
         col_offset: 0,
+        status_rows: Vec::from([Erow::try_from(test_status_text.as_str()).unwrap()]),
     }
 }
 
