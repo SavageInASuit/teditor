@@ -14,7 +14,6 @@ const HIDE_CURSOR: &str = "\x1b[?25l";
 const SHOW_CURSOR: &str = "\x1b[?25h";
 
 struct Erow {
-    size: u16,
     chars: String,
 }
 
@@ -23,7 +22,6 @@ impl TryFrom<&str> for Erow {
 
     fn try_from(value: &str) -> Result<Self, Self::Error> {
         Ok(Erow {
-            size: value.len() as u16,
             chars: value.to_string(),
         })
     }
@@ -31,14 +29,13 @@ impl TryFrom<&str> for Erow {
 
 struct EditorConfig {
     orig_termios: Termios,
-    screen_rows: u16,
-    screen_cols: u16,
-    cursor_x: u16,
-    cursor_y: u16,
-    num_rows: u16,
+    screen_rows: usize,
+    screen_cols: usize,
+    cursor_x: usize,
+    cursor_y: usize,
     rows: Vec<Erow>,
-    row_offset: u16,
-    col_offset: u16,
+    row_offset: usize,
+    col_offset: usize,
     status_rows: Vec<Erow>,
 }
 
@@ -68,9 +65,9 @@ impl TryFrom<u32> for EditorKey {
     type Error = String;
 
     fn try_from(key: u32) -> Result<Self, Self::Error> {
-        if ((key as u8) as u32) == key {
+        if let Ok(key) = u8::try_from(key) {
             // In ascii range
-            match key as u8 {
+            match key {
                 b'h' | b'D' => Ok(EditorKey::Left),
                 b'l' | b'C' => Ok(EditorKey::Right),
                 b'k' | b'A' => Ok(EditorKey::Up),
@@ -166,7 +163,7 @@ fn die(e: &str, err: &Option<Box<dyn Error>>) {
 }
 
 // todo refactor this
-fn get_cursor_position() -> (u16, u16) {
+fn get_cursor_position() -> (usize, usize) {
     println!("\x1b[6n");
     let mut buf: [u8; 16] = [0; 16];
     match io::stdin().read(&mut buf) {
@@ -183,22 +180,23 @@ fn get_cursor_position() -> (u16, u16) {
         (0, 0)
     } else {
         // parse the position
-        let mut row: u16 = 0;
-        let mut col: u16 = 0;
+        let mut row: usize = 0;
+        let mut col: usize = 0;
         let mut i = 2;
         while i < buf.len() {
+            // FIXME: What are these magic numbers?
             if buf[i] == 59 {
                 i += 1;
                 break;
             }
-            row = row * 10 + (buf[i] as u16 - 48);
+            row = row * 10 + (buf[i] - b'0') as usize;
             i += 1;
         }
         while i < buf.len() {
             if buf[i] == 82 {
                 break;
             }
-            col = col * 10 + (buf[i] as u16 - 48);
+            col = col * 10 + (buf[i] - b'0') as usize;
             i += 1;
         }
         (col, row)
@@ -206,9 +204,9 @@ fn get_cursor_position() -> (u16, u16) {
     // get the cursor position buffer
 }
 
-fn get_window_size() -> (u16, u16) {
+fn get_window_size() -> (usize, usize) {
     if let Some(size) = termsize::get() {
-        (size.cols, size.rows)
+        (size.cols as usize, size.rows as usize)
     } else {
         print!("\x1b[999C\x1b[999B");
         get_cursor_position()
@@ -230,13 +228,10 @@ fn editor_open(editor: &mut EditorConfig, path: &str) {
         }
     };
     for line in file_content.lines() {
-        let linelen = line.len() as u16;
         let row = Erow {
-            size: linelen,
             chars: line.to_string(),
         };
         editor.rows.push(row);
-        editor.num_rows += 1;
     }
 }
 
@@ -248,7 +243,7 @@ fn toggle_cursor(sb: &mut ScreenBuffer, show: bool) {
     }
 }
 
-fn set_cursor_position(sb: Option<&mut ScreenBuffer>, row: u16, col: u16) {
+fn set_cursor_position(sb: Option<&mut ScreenBuffer>, row: usize, col: usize) {
     match sb {
         Some(sb) => sb.append(format!("\x1b[{};{}H", row, col).as_str()),
         None => print!("\x1b[{};{}H", row, col),
@@ -275,7 +270,7 @@ fn move_cursor(editor: &mut EditorConfig, key: EditorKey) {
         }
         EditorKey::Down => {
             editor.log("down");
-            if editor.cursor_y < editor.num_rows {
+            if editor.cursor_y < editor.rows.len() {
                 editor.cursor_y += 1;
             }
         }
@@ -316,17 +311,17 @@ fn clear_and_reset_cursor(sb: Option<&mut ScreenBuffer>) {
 fn editor_draw_rows(sb: &mut ScreenBuffer, editor: &EditorConfig) {
     for y in 0..editor.screen_rows {
         let file_row = y + editor.row_offset;
-        if y >= editor.screen_rows - (editor.status_rows.len() as u16) {
-            let ind = (editor.status_rows.len() as u16) - (editor.screen_rows - y);
-            sb.append(&editor.status_rows[ind as usize].chars);
-        } else if file_row >= editor.num_rows {
-            if editor.num_rows == 0 && y == editor.screen_rows / 3 {
+        if y >= editor.screen_rows - editor.status_rows.len() {
+            let ind = y - (editor.screen_rows - editor.status_rows.len());
+            sb.append(&editor.status_rows[ind].chars);
+        } else if file_row >= editor.rows.len() {
+            if editor.rows.len() == 0 && y == editor.screen_rows / 3 {
                 // TODO: extract this into a function
                 let welcome = format!("Teditor -- version {}", VERSION);
-                if welcome.len() > editor.screen_cols as usize {
-                    sb.append(&welcome[..(editor.screen_cols as usize)]);
+                if welcome.len() > editor.screen_cols {
+                    sb.append(&welcome[..editor.screen_cols]);
                 } else {
-                    let mut padding = ((editor.screen_cols as usize) - welcome.len()) / 2;
+                    let mut padding = (editor.screen_cols - welcome.len()) / 2;
                     if padding > 0 {
                         sb.append("~");
                         padding -= 1;
@@ -339,11 +334,13 @@ fn editor_draw_rows(sb: &mut ScreenBuffer, editor: &EditorConfig) {
                 sb.append("~");
             }
         } else {
-            let len = editor.rows[file_row as usize]
-                .size
-                .saturating_sub(editor.col_offset);
-            if len > 0 {
-                sb.append(&editor.rows[file_row as usize].chars[editor.col_offset as usize..]);
+            let row_len = editor.rows[file_row]
+                .chars
+                .len();
+            if editor.col_offset < row_len {
+                let start = editor.col_offset;
+                let end = std::cmp::min(row_len, start + editor.screen_cols);
+                sb.append(&editor.rows[file_row].chars[start..end]);
             } else {
                 sb.append("");
             }
@@ -356,9 +353,7 @@ fn editor_draw_rows(sb: &mut ScreenBuffer, editor: &EditorConfig) {
 }
 
 fn scroll_screen(editor: &mut EditorConfig) {
-    let content_rows = editor
-        .screen_rows
-        .saturating_sub(editor.status_rows.len() as u16);
+    let content_rows = editor.screen_rows.saturating_sub(editor.status_rows.len());
 
     if editor.cursor_y < editor.row_offset {
         editor.row_offset = editor.cursor_y;
@@ -470,14 +465,13 @@ fn process_keypress(editor: &mut EditorConfig) {
 
 fn init_editor(orig_termios: Termios) -> EditorConfig {
     let (screen_cols, screen_rows) = get_window_size();
-    let test_status_text = "-".repeat(screen_cols as usize);
+    let test_status_text = "-".repeat(screen_cols);
     EditorConfig {
         orig_termios,
         screen_rows,
         screen_cols,
         cursor_x: 0,
         cursor_y: 0,
-        num_rows: 0,
         rows: Vec::new(),
         row_offset: 0,
         col_offset: 0,
