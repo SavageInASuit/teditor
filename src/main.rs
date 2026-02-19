@@ -1,90 +1,15 @@
 use std::env;
 use std::error::Error;
-use std::fs;
 use std::io;
 use std::io::{Read, Write};
-use std::path::PathBuf;
 use termios::*;
 
-const VERSION: &str = "0.0.1";
+use teditor::*;
 
 const CLEAR_SCREEN: &str = "\x1b[2J";
 const CLEAR_LINE: &str = "\x1b[K";
 const HIDE_CURSOR: &str = "\x1b[?25l";
 const SHOW_CURSOR: &str = "\x1b[?25h";
-
-struct Erow {
-    chars: String,
-}
-
-impl TryFrom<&str> for Erow {
-    type Error = String;
-
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
-        Ok(Erow {
-            chars: value.to_string(),
-        })
-    }
-}
-
-struct EditorConfig {
-    orig_termios: Termios,
-    screen_rows: usize,
-    screen_cols: usize,
-    cursor_x: usize,
-    cursor_y: usize,
-    rows: Vec<Erow>,
-    row_offset: usize,
-    col_offset: usize,
-    status_rows: Vec<Erow>,
-}
-
-impl EditorConfig {
-    fn log(&mut self, message: &str) {
-        self.status_rows.push(Erow::try_from(message).unwrap());
-        if self.status_rows.len() > 5 {
-            self.status_rows.remove(0);
-        }
-    }
-}
-
-#[repr(u32)]
-enum EditorKey {
-    Left = 1000,
-    Right = 1001,
-    Up = 1002,
-    Down = 1003,
-    PageUp = 1004,
-    PageDown = 1005,
-    Home = 1006,
-    End = 1007,
-    Delete = 1008,
-}
-
-impl TryFrom<u32> for EditorKey {
-    type Error = String;
-
-    fn try_from(key: u32) -> Result<Self, Self::Error> {
-        if let Ok(key) = u8::try_from(key) {
-            // In ascii range
-            match key {
-                b'h' | b'D' => Ok(EditorKey::Left),
-                b'l' | b'C' => Ok(EditorKey::Right),
-                b'k' | b'A' => Ok(EditorKey::Up),
-                b'j' | b'B' => Ok(EditorKey::Down),
-                _ => Err(format!("Unknown key: {}", key)),
-            }
-        } else {
-            match key {
-                x if x == EditorKey::Left as u32 => Ok(EditorKey::Left),
-                x if x == EditorKey::Right as u32 => Ok(EditorKey::Right),
-                x if x == EditorKey::Up as u32 => Ok(EditorKey::Up),
-                x if x == EditorKey::Down as u32 => Ok(EditorKey::Down),
-                _ => Err(format!("Unknown key: {}", key)),
-            }
-        }
-    }
-}
 
 struct ScreenBuffer {
     to_print: String,
@@ -162,7 +87,6 @@ fn die(e: &str, err: &Option<Box<dyn Error>>) {
     }
 }
 
-// todo refactor this
 fn get_cursor_position() -> (usize, usize) {
     println!("\x1b[6n");
     let mut buf: [u8; 16] = [0; 16];
@@ -171,7 +95,6 @@ fn get_cursor_position() -> (usize, usize) {
         Err(e) => die("reading cursor position", &Some(Box::new(e))),
     }
 
-    // check for start of escape sequence
     if buf[0] != 27 || buf[1] != 91 {
         die(
             format!("unexpected output reading cursor position: {:?}", buf).as_str(),
@@ -179,12 +102,10 @@ fn get_cursor_position() -> (usize, usize) {
         );
         (0, 0)
     } else {
-        // parse the position
         let mut row: usize = 0;
         let mut col: usize = 0;
         let mut i = 2;
         while i < buf.len() {
-            // FIXME: What are these magic numbers?
             if buf[i] == 59 {
                 i += 1;
                 break;
@@ -201,7 +122,6 @@ fn get_cursor_position() -> (usize, usize) {
         }
         (col, row)
     }
-    // get the cursor position buffer
 }
 
 fn get_window_size() -> (usize, usize) {
@@ -210,28 +130,6 @@ fn get_window_size() -> (usize, usize) {
     } else {
         print!("\x1b[999C\x1b[999B");
         get_cursor_position()
-    }
-}
-
-// IO
-fn editor_open(editor: &mut EditorConfig, path: &str) {
-    let path = PathBuf::from(path);
-    let file_result = fs::read_to_string(path);
-    let file_content = match file_result {
-        Ok(content) => content,
-        Err(e) => {
-            die(
-                format!("Error when trying to load file: {}", e).as_str(),
-                &None,
-            );
-            panic!("Shouldn't get here");
-        }
-    };
-    for line in file_content.lines() {
-        let row = Erow {
-            chars: line.to_string(),
-        };
-        editor.rows.push(row);
     }
 }
 
@@ -247,46 +145,6 @@ fn set_cursor_position(sb: Option<&mut ScreenBuffer>, row: usize, col: usize) {
     match sb {
         Some(sb) => sb.append(format!("\x1b[{};{}H", row, col).as_str()),
         None => print!("\x1b[{};{}H", row, col),
-    }
-}
-
-fn move_cursor(editor: &mut EditorConfig, key: EditorKey) {
-    match key {
-        EditorKey::Left => {
-            editor.log("left");
-            if editor.cursor_x > 0 {
-                editor.cursor_x -= 1;
-            }
-        }
-        EditorKey::Right => {
-            editor.log("right");
-            editor.cursor_x += 1;
-        }
-        EditorKey::Up => {
-            editor.log("up");
-            if editor.cursor_y > 0 {
-                editor.cursor_y -= 1;
-            }
-        }
-        EditorKey::Down => {
-            editor.log("down");
-            if editor.cursor_y < editor.rows.len() {
-                editor.cursor_y += 1;
-            }
-        }
-        EditorKey::PageUp => {
-            editor.cursor_y = 0;
-        }
-        EditorKey::PageDown => {
-            editor.cursor_y = editor.screen_rows - 1;
-        }
-        EditorKey::Home => {
-            editor.cursor_x = 0;
-        }
-        EditorKey::End => {
-            editor.cursor_x = editor.screen_cols - 1;
-        }
-        _ => (),
     }
 }
 
@@ -309,6 +167,7 @@ fn clear_and_reset_cursor(sb: Option<&mut ScreenBuffer>) {
 }
 
 fn editor_draw_rows(sb: &mut ScreenBuffer, editor: &EditorConfig) {
+    let version = get_version();
     for y in 0..editor.screen_rows {
         let file_row = y + editor.row_offset;
         if y >= editor.screen_rows - editor.status_rows.len() {
@@ -316,8 +175,7 @@ fn editor_draw_rows(sb: &mut ScreenBuffer, editor: &EditorConfig) {
             sb.append(&editor.status_rows[ind].chars);
         } else if file_row >= editor.rows.len() {
             if editor.rows.len() == 0 && y == editor.screen_rows / 3 {
-                // TODO: extract this into a function
-                let welcome = format!("Teditor -- version {}", VERSION);
+                let welcome = format!("Teditor -- version {}", version);
                 if welcome.len() > editor.screen_cols {
                     sb.append(&welcome[..editor.screen_cols]);
                 } else {
@@ -334,9 +192,7 @@ fn editor_draw_rows(sb: &mut ScreenBuffer, editor: &EditorConfig) {
                 sb.append("~");
             }
         } else {
-            let row_len = editor.rows[file_row]
-                .chars
-                .len();
+            let row_len = editor.rows[file_row].chars.len();
             if editor.col_offset < row_len {
                 let start = editor.col_offset;
                 let end = std::cmp::min(row_len, start + editor.screen_cols);
@@ -352,23 +208,6 @@ fn editor_draw_rows(sb: &mut ScreenBuffer, editor: &EditorConfig) {
     }
 }
 
-fn scroll_screen(editor: &mut EditorConfig) {
-    let content_rows = editor.screen_rows.saturating_sub(editor.status_rows.len());
-
-    if editor.cursor_y < editor.row_offset {
-        editor.row_offset = editor.cursor_y;
-    }
-    if editor.cursor_y >= editor.row_offset + content_rows {
-        editor.row_offset = editor.cursor_y - content_rows + 1;
-    }
-    if editor.cursor_x < editor.col_offset {
-        editor.col_offset = editor.cursor_x;
-    }
-    if editor.cursor_x >= editor.col_offset + editor.screen_cols {
-        editor.col_offset = editor.cursor_x - editor.screen_cols + 1;
-    }
-}
-
 fn editor_refresh_screen(editor: &mut EditorConfig, sb: &mut ScreenBuffer) {
     scroll_screen(editor);
     toggle_cursor(sb, false);
@@ -381,7 +220,6 @@ fn editor_refresh_screen(editor: &mut EditorConfig, sb: &mut ScreenBuffer) {
     );
     toggle_cursor(sb, true);
 
-    // flush stdout
     match io::stdout().flush() {
         Ok(_) => (),
         Err(e) => die("flushing stdout after refresh", &Some(Box::new(e))),
@@ -399,7 +237,6 @@ fn read_input() -> u8 {
 
 fn read_key() -> u32 {
     let c = read_input();
-    // escape sequence
     if c == 27 {
         let c1 = read_input();
         let c2 = read_input();
@@ -407,7 +244,6 @@ fn read_key() -> u32 {
             if c2 > b'0' && c2 <= b'9' {
                 let c3 = read_input();
                 if c3 == b'~' {
-                    // function key
                     match c2 {
                         b'1' => return EditorKey::Home as u32,
                         b'3' => return EditorKey::Delete as u32,
@@ -420,7 +256,6 @@ fn read_key() -> u32 {
                     }
                 }
             } else {
-                // arrow keys
                 match c2 {
                     b'A' => return EditorKey::Up as u32,
                     b'B' => return EditorKey::Down as u32,
@@ -442,13 +277,12 @@ fn read_key() -> u32 {
     c as u32
 }
 
-// May want to return the character in the future
 fn process_keypress(editor: &mut EditorConfig) {
     let c = read_key();
 
     if is_cntrl(c) && c == ctrl_key('q') {
         clear_and_reset_cursor(None);
-        disable_raw_mode(&editor.orig_termios);
+        disable_raw_mode(&Termios::from_fd(0).unwrap());
         std::process::exit(0);
     }
 
@@ -459,8 +293,6 @@ fn process_keypress(editor: &mut EditorConfig) {
     if let Ok(key) = EditorKey::try_from(c) {
         move_cursor(editor, key);
     }
-
-    // TODO: create a logging method that puts output at the bottom of the screen
 }
 
 fn init_editor(orig_termios: Termios) -> EditorConfig {
@@ -485,7 +317,12 @@ fn main() {
     let mut sb = ScreenBuffer::new();
     let args: Vec<String> = env::args().collect();
     if args.len() >= 2 {
-        editor_open(&mut editor, &args[1]);
+        if let Err(e) = editor_open(&mut editor, &args[1]) {
+            die(
+                format!("Error when trying to load file: {}", e).as_str(),
+                &None,
+            );
+        }
     }
 
     loop {
