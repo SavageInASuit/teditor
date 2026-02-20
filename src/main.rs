@@ -192,11 +192,11 @@ fn editor_draw_rows(sb: &mut ScreenBuffer, editor: &EditorConfig) {
                 sb.append("~");
             }
         } else {
-            let row_len = editor.rows[file_row].chars.len();
+            let row_len = editor.rows[file_row].render.len();
             if editor.col_offset < row_len {
                 let start = editor.col_offset;
                 let end = std::cmp::min(row_len, start + editor.screen_cols);
-                sb.append(&editor.rows[file_row].chars[start..end]);
+                sb.append(&editor.rows[file_row].render[start..end]);
             } else {
                 sb.append("");
             }

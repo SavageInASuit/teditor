@@ -6,6 +6,7 @@ const VERSION: &str = "0.0.1";
 #[derive(Debug, Clone)]
 pub struct Erow {
     pub chars: String,
+    pub render: String,
 }
 
 impl TryFrom<&str> for Erow {
@@ -14,7 +15,27 @@ impl TryFrom<&str> for Erow {
     fn try_from(value: &str) -> Result<Self, Self::Error> {
         Ok(Erow {
             chars: value.to_string(),
+            render: value.to_string(),
         })
+    }
+}
+
+impl Erow {
+    pub fn update_render(&mut self) {
+        let mut render = String::new();
+        for (i, c) in self.chars.chars().enumerate() {
+            if c == '\t' {
+                render.push_str(" ");
+                let mut j = i + 1;
+                while j % 4 != 0 {
+                    render.push_str(" ");
+                    j += 1;
+                }
+            } else {
+                render.push(c);
+            }
+        }
+        self.render = render;
     }
 }
 
@@ -45,6 +66,12 @@ impl EditorConfig {
             col_offset: 0,
             status_rows: Vec::from([Erow::try_from(test_status_text.as_str()).unwrap()]),
         }
+    }
+
+    pub fn append_row(&mut self, chars: &str) {
+        let mut row = Erow::try_from(chars).unwrap();
+        row.update_render();
+        self.rows.push(row);
     }
 
     pub fn log(&mut self, message: &str) {
@@ -109,10 +136,7 @@ pub fn editor_open(editor: &mut EditorConfig, path: &str) -> Result<(), std::io:
     let path = PathBuf::from(path);
     let file_content = std::fs::read_to_string(path)?;
     for line in file_content.lines() {
-        let row = Erow {
-            chars: line.to_string(),
-        };
-        editor.rows.push(row);
+        editor.append_row(line);
     }
     Ok(())
 }
@@ -203,7 +227,7 @@ mod tests {
     fn create_editor_with_content(content: &str) -> EditorConfig {
         let mut editor = EditorConfig::new(80, 24);
         for line in content.lines() {
-            editor.rows.push(Erow::try_from(line).unwrap());
+            editor.append_row(line);
         }
         editor
     }
@@ -234,8 +258,8 @@ mod tests {
     #[test]
     fn test_get_row() {
         let mut editor = EditorConfig::new(80, 24);
-        editor.rows.push(Erow::try_from("First line").unwrap());
-        editor.rows.push(Erow::try_from("Second line").unwrap());
+        editor.append_row("First line");
+        editor.append_row("Second line");
 
         assert_eq!(editor.get_row(0).unwrap().chars, "First line");
         assert_eq!(editor.get_row(1).unwrap().chars, "Second line");
@@ -245,8 +269,8 @@ mod tests {
     #[test]
     fn test_current_row() {
         let mut editor = EditorConfig::new(80, 24);
-        editor.rows.push(Erow::try_from("First line").unwrap());
-        editor.rows.push(Erow::try_from("Second line").unwrap());
+        editor.append_row("First line");
+        editor.append_row("Second line");
 
         editor.cursor_y = 1;
         assert_eq!(editor.current_row().unwrap().chars, "Second line");
@@ -454,7 +478,7 @@ mod tests {
     #[test]
     fn test_move_cursor_end() {
         let mut editor = EditorConfig::new(80, 24);
-        editor.rows.push(Erow::try_from("Short").unwrap());
+        editor.append_row("Short");
         editor.cursor_y = 0;
         editor.cursor_x = 0;
 
@@ -462,7 +486,7 @@ mod tests {
         // End sets cursor to screen_cols - 1, but then gets clamped to line length
         assert_eq!(editor.cursor_x, 5); // Length of "Short"
 
-        editor.rows.push(Erow::try_from("S".repeat(100).as_str()).unwrap());
+        editor.append_row("S".repeat(100).as_str());
         editor.cursor_y = 0;
         editor.cursor_x = 0;
         move_cursor(&mut editor, EditorKey::Down);
@@ -490,9 +514,7 @@ mod tests {
         let mut editor = EditorConfig::new(80, 10);
         // Fill with more rows than screen can show
         for i in 0..20 {
-            editor
-                .rows
-                .push(Erow::try_from(format!("Line {}", i).as_str()).unwrap());
+            editor.append_row(format!("Line {}", i).as_str());
         }
         editor.row_offset = 0;
         editor.cursor_y = 15;
@@ -530,5 +552,12 @@ mod tests {
         assert!(editor.status_rows[0].chars.contains("-")); // Initial status
         assert_eq!(editor.status_rows[1].chars, "Message 1");
         assert_eq!(editor.status_rows[2].chars, "Message 2");
+    }
+
+    #[test]
+    fn test_tab_renders_as_spaces() {
+        let mut editor = EditorConfig::new(80, 24);
+        editor.append_row("Hello\tWorld");
+        assert_eq!(editor.current_row().unwrap().render, "Hello   World");
     }
 }
