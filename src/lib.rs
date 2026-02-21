@@ -2,6 +2,8 @@ use std::path::PathBuf;
 use termios::Termios;
 
 const VERSION: &str = "0.0.1";
+const TAB_WIDTH: usize = 4;
+const STATUS_BAR_ROWS: usize = 1;
 
 #[derive(Debug, Clone)]
 pub struct Erow {
@@ -24,10 +26,11 @@ impl Erow {
     pub fn update_render(&mut self) {
         let mut render = String::new();
         for (i, c) in self.chars.chars().enumerate() {
+            // Change tab characters to spaces - these align to the next tab stop (multiple of 4)
             if c == '\t' {
                 render.push_str(" ");
                 let mut j = i + 1;
-                while j % 4 != 0 {
+                while j % TAB_WIDTH != 0 {
                     render.push_str(" ");
                     j += 1;
                 }
@@ -45,11 +48,13 @@ pub struct EditorConfig {
     pub screen_rows: usize,
     pub screen_cols: usize,
     pub cursor_x: usize,
+    pub r_cursor_x: usize,
     pub cursor_y: usize,
     pub rows: Vec<Erow>,
     pub row_offset: usize,
     pub col_offset: usize,
     pub status_rows: Vec<Erow>,
+    pub file_name: Option<String>,
 }
 
 impl EditorConfig {
@@ -60,11 +65,13 @@ impl EditorConfig {
             screen_rows,
             screen_cols,
             cursor_x: 0,
+            r_cursor_x: 0,
             cursor_y: 0,
             rows: Vec::new(),
             row_offset: 0,
             col_offset: 0,
             status_rows: Vec::from([Erow::try_from(test_status_text.as_str()).unwrap()]),
+            file_name: None,
         }
     }
 
@@ -76,9 +83,20 @@ impl EditorConfig {
 
     pub fn log(&mut self, message: &str) {
         self.status_rows.push(Erow::try_from(message).unwrap());
-        if self.status_rows.len() > 5 {
+        if self.status_rows.len() > STATUS_BAR_ROWS {
             self.status_rows.remove(0);
         }
+    }
+
+    pub fn update_status(&mut self) {
+        let file = if self.file_name.is_some() {
+            // Eurgh... We need to do something else here
+            self.file_name.clone().unwrap()
+        } else {
+            String::from("[no name]")
+        };
+
+        self.log(&format!("\x1b[7mFile: {} - Lines: {}/{} - x: {}\x1b[m", file.as_str(), self.cursor_y + 1, self.rows.len(), self.cursor_x));
     }
 
     pub fn get_row(&self, row: usize) -> Option<&Erow> {
@@ -132,8 +150,8 @@ impl TryFrom<u32> for EditorKey {
     }
 }
 
-pub fn editor_open(editor: &mut EditorConfig, path: &str) -> Result<(), std::io::Error> {
-    let path = PathBuf::from(path);
+pub fn editor_open(editor: &mut EditorConfig, file_path: &str) -> Result<(), std::io::Error> {
+    let path = PathBuf::from(file_path);
     let file_content = std::fs::read_to_string(path)?;
     for line in file_content.lines() {
         editor.append_row(line);
@@ -144,7 +162,6 @@ pub fn editor_open(editor: &mut EditorConfig, path: &str) -> Result<(), std::io:
 pub fn move_cursor(editor: &mut EditorConfig, key: EditorKey) {
     match key {
         EditorKey::Left => {
-            editor.log("left");
             if editor.cursor_x > 0 {
                 editor.cursor_x -= 1;
             } else if editor.cursor_y > 0 {
@@ -153,7 +170,6 @@ pub fn move_cursor(editor: &mut EditorConfig, key: EditorKey) {
             }
         }
         EditorKey::Right => {
-            editor.log("right");
             let row: Option<&Erow> = editor.current_row();
             if row.is_some_and(|r| editor.cursor_x < r.chars.len()) {
                 editor.cursor_x += 1;
@@ -163,22 +179,14 @@ pub fn move_cursor(editor: &mut EditorConfig, key: EditorKey) {
             }
         }
         EditorKey::Up => {
-            editor.log("up");
             if editor.cursor_y > 0 {
                 editor.cursor_y -= 1;
             }
         }
         EditorKey::Down => {
-            editor.log("down");
             if editor.cursor_y < editor.rows.len() {
                 editor.cursor_y += 1;
             }
-        }
-        EditorKey::PageUp => {
-            editor.cursor_y = 0;
-        }
-        EditorKey::PageDown => {
-            editor.cursor_y = editor.screen_rows - 1;
         }
         EditorKey::Home => {
             editor.cursor_x = 0;
@@ -198,8 +206,30 @@ pub fn move_cursor(editor: &mut EditorConfig, key: EditorKey) {
     }
 }
 
+fn cursor_x_to_render_x(row: &Erow, cursor_x: usize) -> usize {
+    let mut render_x = 0;
+
+    for (i, c) in row.chars.chars().enumerate() {
+        if i == cursor_x {
+            break;
+        }
+
+        if c == '\t' {
+            render_x += (TAB_WIDTH - 1) - (render_x % TAB_WIDTH);
+        }
+        render_x += 1;
+    }
+
+    render_x
+}
+
 pub fn scroll_screen(editor: &mut EditorConfig) {
     let content_rows = editor.screen_rows.saturating_sub(editor.status_rows.len());
+
+    editor.r_cursor_x = 0;
+    if editor.cursor_y < editor.screen_rows && editor.current_row().is_some() {
+        editor.r_cursor_x = cursor_x_to_render_x(editor.current_row().unwrap(), editor.cursor_x);
+    }
 
     if editor.cursor_y < editor.row_offset {
         editor.row_offset = editor.cursor_y;
@@ -207,11 +237,11 @@ pub fn scroll_screen(editor: &mut EditorConfig) {
     if editor.cursor_y >= editor.row_offset + content_rows {
         editor.row_offset = editor.cursor_y - content_rows + 1;
     }
-    if editor.cursor_x < editor.col_offset {
-        editor.col_offset = editor.cursor_x;
+    if editor.r_cursor_x < editor.col_offset {
+        editor.col_offset = editor.r_cursor_x;
     }
-    if editor.cursor_x >= editor.col_offset + editor.screen_cols {
-        editor.col_offset = editor.cursor_x - editor.screen_cols + 1;
+    if editor.r_cursor_x >= editor.col_offset + editor.screen_cols {
+        editor.col_offset = editor.r_cursor_x - editor.screen_cols + 1;
     }
 }
 
@@ -546,18 +576,30 @@ mod tests {
         let mut editor = EditorConfig::new(80, 24);
         // status_rows starts with 1 initial status row
         editor.log("Message 1");
-        editor.log("Message 2");
 
-        assert_eq!(editor.status_rows.len(), 3);
-        assert!(editor.status_rows[0].chars.contains("-")); // Initial status
-        assert_eq!(editor.status_rows[1].chars, "Message 1");
-        assert_eq!(editor.status_rows[2].chars, "Message 2");
+        assert_eq!(editor.status_rows.len(), STATUS_BAR_ROWS);
+        assert_eq!(editor.status_rows[0].chars, "Message 1");
     }
 
     #[test]
     fn test_tab_renders_as_spaces() {
         let mut editor = EditorConfig::new(80, 24);
+        editor.append_row("\t");
+        assert_eq!(editor.current_row().unwrap().render, "    ");
+        move_cursor(&mut editor, EditorKey::Down);
         editor.append_row("Hello\tWorld");
         assert_eq!(editor.current_row().unwrap().render, "Hello   World");
+    }
+
+    #[test]
+    fn test_render_cursor_skips_tabs() {
+        let mut editor = EditorConfig::new(80, 24);
+        editor.append_row("A\tB");
+
+        move_cursor(&mut editor, EditorKey::Right);
+        move_cursor(&mut editor, EditorKey::Right);
+        scroll_screen(&mut editor);
+        assert_eq!(editor.cursor_x, 2);
+        assert_eq!(editor.r_cursor_x, 4);
     }
 }

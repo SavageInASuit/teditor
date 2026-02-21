@@ -211,12 +211,13 @@ fn editor_draw_rows(sb: &mut ScreenBuffer, editor: &EditorConfig) {
 fn editor_refresh_screen(editor: &mut EditorConfig, sb: &mut ScreenBuffer) {
     scroll_screen(editor);
     toggle_cursor(sb, false);
+    editor.update_status();
     set_cursor_position(Some(sb), 1, 1);
     editor_draw_rows(sb, editor);
     set_cursor_position(
         Some(sb),
         (editor.cursor_y - editor.row_offset) + 1,
-        (editor.cursor_x - editor.col_offset) + 1,
+        (editor.r_cursor_x - editor.col_offset) + 1,
     );
     toggle_cursor(sb, true);
 
@@ -291,7 +292,22 @@ fn process_keypress(editor: &mut EditorConfig) {
     }
 
     if let Ok(key) = EditorKey::try_from(c) {
-        move_cursor(editor, key);
+        match key {
+            EditorKey::PageUp | EditorKey::PageDown => {
+                if key == EditorKey::PageUp {
+                    editor.cursor_y = editor.row_offset;
+                } else {
+                    editor.cursor_y = editor.row_offset + editor.screen_rows - 1;
+                    if editor.cursor_y > editor.rows.len() {
+                        editor.cursor_y = editor.rows.len();
+                    }
+                }
+                for _ in 0..editor.screen_rows {
+                    move_cursor(editor, if key == EditorKey::PageUp { EditorKey::Up } else { EditorKey::Down });
+                }
+            },
+            _ => move_cursor(editor, key),
+        }
     }
 }
 
@@ -303,11 +319,13 @@ fn init_editor(orig_termios: Termios) -> EditorConfig {
         screen_rows,
         screen_cols,
         cursor_x: 0,
+        r_cursor_x: 0,
         cursor_y: 0,
         rows: Vec::new(),
         row_offset: 0,
         col_offset: 0,
         status_rows: Vec::from([Erow::try_from(test_status_text.as_str()).unwrap()]),
+        file_name: None,
     }
 }
 
