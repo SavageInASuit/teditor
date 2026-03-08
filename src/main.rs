@@ -211,7 +211,7 @@ fn editor_draw_rows(sb: &mut ScreenBuffer, editor: &EditorConfig) {
 fn editor_refresh_screen(editor: &mut EditorConfig, sb: &mut ScreenBuffer) {
     scroll_screen(editor);
     toggle_cursor(sb, false);
-    editor.update_status();
+    editor.update_state();
     set_cursor_position(Some(sb), 1, 1);
     editor_draw_rows(sb, editor);
     set_cursor_position(
@@ -313,20 +313,9 @@ fn process_keypress(editor: &mut EditorConfig) {
 
 fn init_editor(orig_termios: Termios) -> EditorConfig {
     let (screen_cols, screen_rows) = get_window_size();
-    let test_status_text = "-".repeat(screen_cols);
-    EditorConfig {
-        orig_termios,
-        screen_rows,
-        screen_cols,
-        cursor_x: 0,
-        r_cursor_x: 0,
-        cursor_y: 0,
-        rows: Vec::new(),
-        row_offset: 0,
-        col_offset: 0,
-        status_rows: Vec::from([Erow::try_from(test_status_text.as_str()).unwrap()]),
-        file_name: None,
-    }
+    let mut editor = EditorConfig::new(screen_cols, screen_rows);
+    editor.orig_termios = orig_termios;
+    return editor;
 }
 
 fn main() {

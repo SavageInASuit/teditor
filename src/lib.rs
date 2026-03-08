@@ -1,9 +1,13 @@
-use std::path::PathBuf;
+use std::{fmt::Debug, path::PathBuf, time::Instant};
 use termios::Termios;
+
+mod style;
+
+use style::*;
 
 const VERSION: &str = "0.0.1";
 const TAB_WIDTH: usize = 4;
-const STATUS_BAR_ROWS: usize = 1;
+const STATUS_BAR_ROWS: usize = 2;
 
 #[derive(Debug, Clone)]
 pub struct Erow {
@@ -23,6 +27,15 @@ impl TryFrom<&str> for Erow {
 }
 
 impl Erow {
+    pub fn new() -> Self {
+        let mut row = Erow {
+            chars: String::new(),
+            render: String::new(),
+        };
+        row.update_render();
+        row
+    }
+
     pub fn update_render(&mut self) {
         let mut render = String::new();
         for (i, c) in self.chars.chars().enumerate() {
@@ -55,12 +68,13 @@ pub struct EditorConfig {
     pub col_offset: usize,
     pub status_rows: Vec<Erow>,
     pub file_name: Option<String>,
+    pub status: Option<String>,
+    pub status_time: Option<Instant>,
 }
 
 impl EditorConfig {
     pub fn new(screen_cols: usize, screen_rows: usize) -> Self {
-        let test_status_text = "-".repeat(screen_cols);
-        EditorConfig {
+        let mut editor = EditorConfig {
             orig_termios: Termios::from_fd(0).unwrap_or_else(|_| unsafe { std::mem::zeroed() }),
             screen_rows,
             screen_cols,
@@ -70,9 +84,13 @@ impl EditorConfig {
             rows: Vec::new(),
             row_offset: 0,
             col_offset: 0,
-            status_rows: Vec::from([Erow::try_from(test_status_text.as_str()).unwrap()]),
+            status_rows: Vec::from([Erow::new(), Erow::new()]), // Jank, just add the number of rows we need
             file_name: None,
-        }
+            status: None,
+            status_time: None,
+        };
+        editor.set_status_line("HELP: Ctrl-Q to quit");
+        return editor;
     }
 
     pub fn append_row(&mut self, chars: &str) {
@@ -81,14 +99,33 @@ impl EditorConfig {
         self.rows.push(row);
     }
 
-    pub fn log(&mut self, message: &str) {
-        self.status_rows.push(Erow::try_from(message).unwrap());
-        if self.status_rows.len() > STATUS_BAR_ROWS {
-            self.status_rows.remove(0);
+    pub fn set_state_line(&mut self, message: &str) {
+        self.status_rows[0].chars = message.to_string();
+        self.status_rows[0].update_render();
+    }
+
+    pub fn set_status_line(&mut self, message: &str) {
+        self.status = Some(message.to_string());
+        self.status_time = Some(Instant::now());
+        self.update_status_line();
+    }
+
+    fn update_status_line(&mut self) {
+        if self.status_time.is_some() && self.status.is_some() {
+            if self.status_time.unwrap().elapsed().as_secs() > 5 {
+                self.status_time = None;
+                self.status = None;
+                self.status_rows[1].chars = "".to_string();
+                self.status_rows[1].update_render();
+            } else {
+                let message_with_time = format!("[{}s ago] - {}", self.status_time.unwrap().elapsed().as_secs(), self.status.as_ref().unwrap());
+                self.status_rows[1].chars = message_with_time.to_string();
+                self.status_rows[1].update_render();
+            }
         }
     }
 
-    pub fn update_status(&mut self) {
+    pub fn update_state(&mut self) {
         let file = if self.file_name.is_some() {
             // Eurgh... We need to do something else here
             self.file_name.clone().unwrap()
@@ -96,7 +133,14 @@ impl EditorConfig {
             String::from("[no name]")
         };
 
-        self.log(&format!("\x1b[7mFile: {} - Lines: {}/{} - x: {}\x1b[m", file.as_str(), self.cursor_y + 1, self.rows.len(), self.cursor_x));
+        let file_part = format!("File: {}", file.as_str());
+        let lines_part = format!("Lines: {}/{}", self.cursor_y + 1, self.rows.len());
+        let col_part = format!("Col: {}", self.cursor_x + 1);
+
+        let spacing = " ".repeat(self.screen_cols - file_part.len() - 3 - lines_part.len() - col_part.len());
+
+        self.set_state_line(&format!("{}{file_part}{spacing}{}{lines_part}{} - {}{col_part}{}", Colour::Red.escape(), Colour::Green.escape(), CLEAR, Colour::Blue.escape(), CLEAR));
+        self.update_status_line();
     }
 
     pub fn get_row(&self, row: usize) -> Option<&Erow> {
@@ -575,7 +619,7 @@ mod tests {
     fn test_log() {
         let mut editor = EditorConfig::new(80, 24);
         // status_rows starts with 1 initial status row
-        editor.log("Message 1");
+        editor.status("Message 1", 0);
 
         assert_eq!(editor.status_rows.len(), STATUS_BAR_ROWS);
         assert_eq!(editor.status_rows[0].chars, "Message 1");
