@@ -41,10 +41,10 @@ impl Erow {
         for (i, c) in self.chars.chars().enumerate() {
             // Change tab characters to spaces - these align to the next tab stop (multiple of 4)
             if c == '\t' {
-                render.push_str(" ");
+                render.push(' ');
                 let mut j = i + 1;
                 while j % TAB_WIDTH != 0 {
-                    render.push_str(" ");
+                    render.push(' ');
                     j += 1;
                 }
             } else {
@@ -53,6 +53,24 @@ impl Erow {
         }
         self.render = render;
     }
+
+    pub fn insert_char(&mut self, c: char, location: usize) {
+        self.chars.insert_str(location, String::from(c).as_str());
+        self.update_render();
+    }
+}
+
+impl Default for Erow {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[derive(Default, Debug, Clone, Copy, PartialEq)]
+pub enum Mode {
+    #[default]
+    Navigate = 0,
+    Insert = 1,
 }
 
 #[derive(Debug, Clone)]
@@ -70,6 +88,7 @@ pub struct EditorConfig {
     pub file_name: Option<String>,
     pub status: Option<String>,
     pub status_time: Option<Instant>,
+    pub mode: Mode,
 }
 
 impl EditorConfig {
@@ -88,9 +107,11 @@ impl EditorConfig {
             file_name: None,
             status: None,
             status_time: None,
+            mode: Mode::default(),
         };
         editor.set_status_line("HELP: Ctrl-Q to quit");
-        return editor;
+
+        editor
     }
 
     pub fn append_row(&mut self, chars: &str) {
@@ -154,6 +175,21 @@ impl EditorConfig {
     pub fn current_row(&self) -> Option<&Erow> {
         self.get_row(self.cursor_y)
     }
+
+    pub fn current_row_mut(&mut self) -> Option<&mut Erow> {
+        let y = self.cursor_y;
+        self.rows.get_mut(y)
+    }
+
+    pub fn insert_char(&mut self, c: char) {
+        if self.cursor_y == self.rows.len() {
+            self.append_row("");
+        }
+
+        let cursor_x = self.cursor_x;
+        self.current_row_mut().unwrap().insert_char(c, cursor_x);
+        self.cursor_x += 1;
+    }
 }
 
 #[repr(u32)]
@@ -168,6 +204,7 @@ pub enum EditorKey {
     Home = 1006,
     End = 1007,
     Delete = 1008,
+    InsertMode = 1009,
 }
 
 impl TryFrom<u32> for EditorKey {
@@ -180,6 +217,7 @@ impl TryFrom<u32> for EditorKey {
                 b'l' | b'C' => Ok(EditorKey::Right),
                 b'k' | b'A' => Ok(EditorKey::Up),
                 b'j' | b'B' => Ok(EditorKey::Down),
+                b'i' => Ok(EditorKey::InsertMode),
                 _ => Err(format!("Unknown key: {}", key)),
             }
         } else {
@@ -237,8 +275,8 @@ pub fn move_cursor(editor: &mut EditorConfig, key: EditorKey) {
         }
         EditorKey::End => {
             let row: Option<&Erow> = editor.current_row();
-            if row.is_some() {
-                editor.cursor_x = row.unwrap().chars.len();
+            if let Some(r) = row {
+                editor.cursor_x = r.chars.len();
             }
         }
         _ => (),
@@ -619,7 +657,7 @@ mod tests {
     fn test_log() {
         let mut editor = EditorConfig::new(80, 24);
         // status_rows starts with 1 initial status row
-        editor.status("Message 1", 0);
+        editor.set_state_line("Message 1");
 
         assert_eq!(editor.status_rows.len(), STATUS_BAR_ROWS);
         assert_eq!(editor.status_rows[0].chars, "Message 1");

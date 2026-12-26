@@ -286,12 +286,15 @@ fn process_keypress(editor: &mut EditorConfig) {
         disable_raw_mode(&Termios::from_fd(0).unwrap());
         std::process::exit(0);
     }
+    if is_cntrl(c) && c == ctrl_key('c') && editor.mode == Mode::Insert {
+        editor.mode = Mode::Navigate;
+    }
 
     if c == 0 {
         return;
     }
 
-    if let Ok(key) = EditorKey::try_from(c) {
+    if editor.mode == Mode::Navigate && let Ok(key) = EditorKey::try_from(c) {
         match key {
             EditorKey::PageUp | EditorKey::PageDown => {
                 if key == EditorKey::PageUp {
@@ -306,8 +309,11 @@ fn process_keypress(editor: &mut EditorConfig) {
                     move_cursor(editor, if key == EditorKey::PageUp { EditorKey::Up } else { EditorKey::Down });
                 }
             },
+            EditorKey::InsertMode => editor.mode = Mode::Insert,
             _ => move_cursor(editor, key),
         }
+    } else if editor.mode == Mode::Insert {
+        editor.insert_char(char::try_from(c).expect("Couldn't get char from u32"));
     }
 }
 
@@ -315,7 +321,7 @@ fn init_editor(orig_termios: Termios) -> EditorConfig {
     let (screen_cols, screen_rows) = get_window_size();
     let mut editor = EditorConfig::new(screen_cols, screen_rows);
     editor.orig_termios = orig_termios;
-    return editor;
+    editor
 }
 
 fn main() {
@@ -323,13 +329,11 @@ fn main() {
     let mut editor = init_editor(orig_termios);
     let mut sb = ScreenBuffer::new();
     let args: Vec<String> = env::args().collect();
-    if args.len() >= 2 {
-        if let Err(e) = editor_open(&mut editor, &args[1]) {
-            die(
-                format!("Error when trying to load file: {}", e).as_str(),
-                &None,
-            );
-        }
+    if args.len() >= 2 &&  let Err(e) = editor_open(&mut editor, &args[1]) {
+        die(
+            format!("Error when trying to load file: {}", e).as_str(),
+            &None,
+        );
     }
 
     loop {
